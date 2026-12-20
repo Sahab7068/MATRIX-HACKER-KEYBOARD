@@ -1,0 +1,49 @@
+name: Build Matrix Keyboard APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+          cache-disabled: true
+
+      - name: Unpack project zip (if uploaded as zip)
+        run: |
+          if [ -f MatrixKeyboard.zip ]; then unzip -q -o MatrixKeyboard.zip; fi
+
+      - name: Build debug and release APK
+        shell: bash
+        run: |
+          if [ -d MatrixKeyboard ]; then cd MatrixKeyboard; fi
+          gradle assembleDebug assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Collect outputs
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p out
+          if [ -d MatrixKeyboard ]; then cd MatrixKeyboard; fi
+          cp app/build/outputs/apk/debug/*.apk "$GITHUB_WORKSPACE/out/" 2>/dev/null || true
+          cp app/build/outputs/apk/release/*.apk "$GITHUB_WORKSPACE/out/" 2>/dev/null || true
+          cp build.log "$GITHUB_WORKSPACE/out/" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MatrixKeyboard-APK-and-log
+          path: out/
+          if-no-files-found: error
