@@ -1,4 +1,4 @@
-name: Build Matrix Keyboard
+name: Build Matrix Keyboard v2
 
 on:
   push:
@@ -69,11 +69,27 @@ jobs:
           gradle-version: '8.11.1'
           cache-disabled: true
 
-      - name: Unpack project zip (if uploaded as zip)
+      - name: 1. Find the project (unzips any uploaded zip)
+        shell: bash
         run: |
-          if [ -f MatrixKeyboard.zip ]; then unzip -q -o MatrixKeyboard.zip; fi
+          shopt -s nullglob
+          for z in *.zip; do echo "Unpacking $z"; unzip -q -o "$z"; done
+          echo "---- files in repository root ----"
+          ls -la
+          PROJ=""
+          for f in $(find . -maxdepth 3 -name 'settings.gradle.kts' -not -path './.git/*'); do
+            if grep -q "MatrixHackerKeyboard" "$f"; then PROJ=$(dirname "$f"); break; fi
+          done
+          if [ -z "$PROJ" ]; then
+            echo "ERROR: Matrix keyboard project not found."
+            echo "Upload MatrixKeyboard.zip to the repository root (do not extract it), then run again."
+            exit 1
+          fi
+          echo "Project folder: $PROJ"
+          echo "PROJECT_DIR=$PROJ" >> "$GITHUB_ENV"
+          gradle --version
 
-      - name: Prepare upload key (Play Store build only)
+      - name: 2. Prepare upload key (Play Store build only)
         if: ${{ inputs.task == 'play-aab' }}
         shell: bash
         env:
@@ -88,24 +104,35 @@ jobs:
           echo "KEYSTORE_PATH=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
           echo "KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
 
-      - name: Build
+      - name: 3. Build
         shell: bash
         env:
           TASK: ${{ inputs.task }}
         run: |
-          if [ -d MatrixKeyboard ]; then cd MatrixKeyboard; fi
+          cd "$PROJECT_DIR"
           if [ "$TASK" = "play-aab" ]; then
             gradle bundleRelease --no-daemon --stacktrace 2>&1 | tee build.log
           else
             gradle assembleDebug assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
           fi
 
+      - name: Show the main errors (open the Summary page to read)
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "## Build failed - main error lines"
+            echo '```'
+            grep -n -E "e: |error:|What went wrong|Could not|Unsupported|not found|FAILURE" -A3 "${PROJECT_DIR:-.}/build.log" | head -60
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Collect outputs
         if: always()
         shell: bash
         run: |
           mkdir -p out
-          if [ -d MatrixKeyboard ]; then cd MatrixKeyboard; fi
+          cd "${PROJECT_DIR:-.}"
           cp app/build/outputs/apk/debug/*.apk "$GITHUB_WORKSPACE/out/" 2>/dev/null || true
           cp app/build/outputs/apk/release/*.apk "$GITHUB_WORKSPACE/out/" 2>/dev/null || true
           cp app/build/outputs/bundle/release/*.aab "$GITHUB_WORKSPACE/out/" 2>/dev/null || true
@@ -116,4 +143,4 @@ jobs:
         with:
           name: MatrixKeyboard-output
           path: out/
-          if-no-files-found: error
+          if-no-files-found: warn
