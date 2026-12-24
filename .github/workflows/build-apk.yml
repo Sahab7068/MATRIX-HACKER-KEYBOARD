@@ -1,13 +1,61 @@
-name: Build Matrix Keyboard APK
+name: Build Matrix Keyboard
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      task:
+        description: 'What do you want to run?'
+        type: choice
+        default: apk
+        options:
+          - apk
+          - create-upload-key
+          - play-aab
+
+permissions:
+  contents: read
 
 jobs:
-  build:
+  # Run once: creates your Google Play upload key (use a PRIVATE repository!)
+  create-key:
+    if: ${{ inputs.task == 'create-upload-key' }}
     runs-on: ubuntu-latest
+    steps:
+      - name: Generate upload keystore
+        shell: bash
+        run: |
+          PASS=$(openssl rand -hex 12)
+          echo "::add-mask::$PASS"
+          keytool -genkeypair -storetype PKCS12 -keystore upload.jks -alias upload \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$PASS" -keypass "$PASS" \
+            -dname "CN=Matrix Hacker Keyboard, O=Gyan Magic, C=IN"
+          mkdir -p out
+          cp upload.jks out/upload.jks
+          {
+            echo "Add these 2 values as GitHub repository secrets, then DELETE this artifact."
+            echo ""
+            echo "Secret name: KEYSTORE_PASSWORD"
+            echo "$PASS"
+            echo ""
+            echo "Secret name: KEYSTORE_BASE64"
+            base64 -w0 upload.jks
+            echo ""
+          } > out/secrets-to-copy.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UPLOAD-KEY-PRIVATE-KEEP-SAFE
+          path: out/
+          retention-days: 1
+
+  build:
+    if: ${{ inputs.task != 'create-upload-key' }}
+    runs-on: ubuntu-latest
+    env:
+      VERSION_CODE: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
 
@@ -18,18 +66,39 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.11.1'
           cache-disabled: true
 
       - name: Unpack project zip (if uploaded as zip)
         run: |
           if [ -f MatrixKeyboard.zip ]; then unzip -q -o MatrixKeyboard.zip; fi
 
-      - name: Build debug and release APK
+      - name: Prepare upload key (Play Store build only)
+        if: ${{ inputs.task == 'play-aab' }}
         shell: bash
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then
+            echo "ERROR: GitHub secrets KEYSTORE_BASE64 and KEYSTORE_PASSWORD are missing."
+            exit 1
+          fi
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+
+      - name: Build
+        shell: bash
+        env:
+          TASK: ${{ inputs.task }}
         run: |
           if [ -d MatrixKeyboard ]; then cd MatrixKeyboard; fi
-          gradle assembleDebug assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+          if [ "$TASK" = "play-aab" ]; then
+            gradle bundleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+          else
+            gradle assembleDebug assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+          fi
 
       - name: Collect outputs
         if: always()
@@ -39,11 +108,12 @@ jobs:
           if [ -d MatrixKeyboard ]; then cd MatrixKeyboard; fi
           cp app/build/outputs/apk/debug/*.apk "$GITHUB_WORKSPACE/out/" 2>/dev/null || true
           cp app/build/outputs/apk/release/*.apk "$GITHUB_WORKSPACE/out/" 2>/dev/null || true
+          cp app/build/outputs/bundle/release/*.aab "$GITHUB_WORKSPACE/out/" 2>/dev/null || true
           cp build.log "$GITHUB_WORKSPACE/out/" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: MatrixKeyboard-APK-and-log
+          name: MatrixKeyboard-output
           path: out/
           if-no-files-found: error
